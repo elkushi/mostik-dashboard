@@ -1,5 +1,5 @@
 "use strict";
-// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 4 tabs.
+// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 5 tabs.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nf = new Intl.NumberFormat("en-US");
@@ -38,7 +38,7 @@ document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("cli
   document.querySelectorAll(".tab").forEach((t) => (t.hidden = t.id !== b.dataset.tab));
   history.replaceState(null, "", "#" + b.dataset.tab);
 }));
-let RZ; addEventListener("resize", () => { clearTimeout(RZ); RZ = setTimeout(() => D && renderToday(D.metrics), 250); });
+let RZ; addEventListener("resize", () => { clearTimeout(RZ); RZ = setTimeout(() => { if (D) { renderToday(D.metrics); renderConversion(); } }, 250); });
 if (localStorage.getItem(KEY)) open(localStorage.getItem(KEY), true);
 
 // ── charts (plain SVG) ────────────────────────────────────────────────────
@@ -67,15 +67,15 @@ function lineChart(pts, { h = 190, dashedKey } = {}) {
     <path d="${dashed}" stroke="var(--primary)" stroke-width="2.5" fill="none" stroke-dasharray="5 5" opacity=".6"/>
     <path d="${solid}" stroke="var(--primary)" stroke-width="3" fill="none" stroke-linecap="round"/>${dots}</svg>`;
 }
-function barChart(pts, { h = 160 } = {}) {
+function barChart(pts, { h = 160, dec = 0 } = {}) {
   const w = CW(), pl = 44, pr = 8, pt = 10, pb = 26;
   const hi = Math.max(1, ...pts.map((p) => p.y || 0)) * 1.1;
   const bw = (w - pl - pr) / pts.length;
   const Y = (v) => pt + (1 - v / hi) * (h - pt - pb);
   const step = Math.ceil(pts.length / (w < 500 ? 4 : 7));
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="bar chart">
-    ${[0, hi / 2, hi].map((v) => `<text x="${pl - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text><line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`).join("")}
-    ${pts.map((p, i) => `<rect x="${pl + i * bw + bw * 0.15}" y="${Y(p.y || 0)}" width="${bw * 0.7}" height="${Math.max(0, h - pb - Y(p.y || 0))}" rx="3" fill="var(--primary)" opacity="${p.dim ? 0.45 : 1}"><title>${esc(p.x)}: ${fmt(p.y)}</title></rect>${(i % step === 0 || i === pts.length - 1) ? `<text x="${pl + i * bw + bw / 2}" y="${h - 6}" text-anchor="middle">${esc(p.x)}</text>` : ""}`).join("")}
+    ${[0, hi / 2, hi].map((v) => `<text x="${pl - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v, dec)}</text><line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`).join("")}
+    ${pts.map((p, i) => `<rect x="${pl + i * bw + bw * 0.15}" y="${Y(p.y || 0)}" width="${bw * 0.7}" height="${Math.max(0, h - pb - Y(p.y || 0))}" rx="3" fill="var(--primary)" opacity="${p.dim ? 0.45 : 1}"><title>${esc(p.x)}: ${fmt(p.y, dec)}</title></rect>${(i % step === 0 || i === pts.length - 1) ? `<text x="${pl + i * bw + bw / 2}" y="${h - 6}" text-anchor="middle">${esc(p.x)}</text>` : ""}`).join("")}
   </svg>`;
 }
 
@@ -91,7 +91,7 @@ function render() {
   const m = D.metrics;
   $("#updated").textContent = " · updated " + new Date(m.updated_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   $("#srcnote").textContent = "dashed line = estimated between measured counts";
-  renderToday(m); renderPosts(); renderWorks(); renderAudience();
+  renderToday(m); renderPosts(); renderConversion(); renderWorks(); renderAudience();
   const t = location.hash.slice(1); const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) b.click();
 }
 
@@ -104,7 +104,7 @@ function renderToday(m) {
   // alerts
   const al = [];
   (pub.today || []).filter((s) => s.status === "error" || s.status === "missing").forEach((s) => al.push(["bad", `${s.at} ${FMT[s.type] || s.type} did not post (${s.status}).`]));
-  if (pub.failed_last_7d) al.push(["warn", `${pub.failed_last_7d} failed post(s) in the last 7 days (re-slotted automatically).`]);
+  if (pub.failed_last_7d) al.push(["warn", `${pub.failed_last_7d} failed post(s) in the last 7 days (re-slotted automatically; causes in the Conversion tab).`]);
   Object.entries(pub.queue_days || {}).forEach(([k, v]) => { if (v < 3) al.push(["bad", `Queue low: ${v} days of ${FMT[k] || k}s left.`]); });
   const y = daily[daily.length - 1], avg7 = daily.slice(-8, -1).reduce((s, d) => s + (d.reach || 0), 0) / Math.max(1, daily.slice(-8, -1).length);
   if (y && avg7 && y.reach < avg7 * 0.6) al.push(["warn", `Reach yesterday ${fmt(y.reach)} is ${fmt(100 - 100 * y.reach / avg7)}% under the 7-day average.`]);
@@ -163,6 +163,42 @@ function renderPosts() {
     <div class="plist">${ps.map((p) => postCard(p, top.has(p.id) ? "top" : low.has(p.id) ? "low" : "")).join("")}</div>`;
   $("#posts").querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", () => { PF.fmt = b.dataset.f; renderPosts(); }));
   $("#psort").addEventListener("change", (e) => { PF.sort = e.target.value; renderPosts(); });
+}
+
+// ── conversion: reach → profile visits → follows / link taps, by week ────
+function renderConversion() {
+  const m = D.metrics, W = (m.conversion_weekly || []).filter((w) => !w.too_small);
+  const pub = m.publishing || {}, F = pub.failed || [];
+  const last = W[W.length - 1], prev = W[W.length - 2];
+  const r = (v, d = 1) => v == null ? "–" : fmt(v, d) + "%";
+  const wl = (w) => `${short(w.from)}–${short(w.to)}${w.partial ? ` <span class="pill warn">${w.days} days</span>` : ""}`;
+  const kp = (label, key, d = 1, help = "") => `<div class="kpi"><div class="l">${label}</div><div class="v">${key.endsWith("1k_reach") ? fmt(last?.[key], 1) : r(last?.[key], d)}</div>
+    <div class="small">${prev && last?.[key] != null && prev[key] ? pct(100 * (last[key] - prev[key]) / prev[key]) + ' <span class="muted">vs week before</span>' : '<span class="muted">' + help + "</span>"}</div></div>`;
+  const funnel = last ? [["Reach", last.reach], ["Profile visits", last.profile_visits], ["Net new followers", last.net_follows], ["Bio link taps", last.website_clicks]] : [];
+  const fmax = Math.max(1, ...funnel.map((f) => f[1] || 0));
+  const stage = (l, v) => `<tr><td>${l}</td><td><div class="row" style="flex-wrap:nowrap;align-items:center"><div class="hbar" style="width:${Math.max(2, Math.round((CW() < 600 ? 120 : 220) * Math.sqrt((v || 0) / fmax)))}px"></div><span class="small">${fmt(v)}</span></div></td></tr>`;
+  const st = { error: "✕ failed", "skipped-late": "↪ skipped (late)" };
+  const now = (f) => f.posted_later_at_msk ? `posted ${esc(f.posted_later_at_msk)}` : f.rescheduled_at_msk ? `re-slotted to ${esc(f.rescheduled_at_msk)}` : "held (needs a fix first)";
+  $("#conversion").innerHTML = !last ? "<div class='card'><p class='muted'>Not enough weeks yet.</p></div>" : `
+  <div class="card"><h2>Week of ${wl(last)}</h2><div class="kpis">
+    ${kp("Profile visits / reach", "profile_visits_per_reach_pct", 2)}
+    ${kp("Follows / profile visits", "follows_per_profile_visit_pct", 1)}
+    ${kp("Link taps / profile visits", "link_clicks_per_profile_visit_pct", 1, "no bio link yet")}
+    ${kp("Follows per 1,000 reach", "follows_per_1k_reach")}</div>
+    <div class="scroll" style="margin-top:12px"><table class="tbl"><tbody>${funnel.map(([l, v]) => stage(l, v)).join("")}</tbody></table></div>
+    <p class="note">Bars are square-root scaled so the small steps stay visible. Net new followers = follower count change over the week (${esc(last.net_follows_source)}), so unfollows are already taken off.</p></div>
+  <div class="grid g2">
+    <div class="card"><h2>Profile visits per 100 reached</h2>${barChart(W.map((w) => ({ x: short(w.from), y: w.profile_visits_per_reach_pct, dim: w.partial })), { dec: 2 })}</div>
+    <div class="card"><h2>Follows per 100 profile visits</h2>${barChart(W.map((w) => ({ x: short(w.from), y: w.follows_per_profile_visit_pct, dim: w.partial || w.net_follows_source !== "measured" })), { dec: 0 })}<p class="note">Can pass 100%: people also follow straight from a Reel without opening the profile.</p></div>
+  </div>
+  <div class="card"><h2>By week</h2><div class="scroll"><table class="tbl"><thead><tr><th>Week</th><th class="num">Reach</th><th class="num">Profile visits</th><th class="num">Visits / reach</th><th class="num">Net follows</th><th class="num">Follows / visits</th><th class="num">Link taps</th><th class="num">Taps / visits</th></tr></thead><tbody>
+    ${[...W].reverse().map((w) => `<tr><td>${wl(w)}</td><td class="num">${fmt(w.reach)}</td><td class="num">${fmt(w.profile_visits)}</td><td class="num">${r(w.profile_visits_per_reach_pct, 2)}</td>
+      <td class="num">${fmt(w.net_follows)}${w.net_follows_source !== "measured" ? ' <span class="pill">est.</span>' : ""}</td><td class="num">${r(w.follows_per_profile_visit_pct)}</td><td class="num">${fmt(w.website_clicks)}</td><td class="num">${r(w.link_clicks_per_profile_visit_pct)}</td></tr>`).join("")}
+  </tbody></table></div><p class="note">Lighter bars and "days" = a week that isn't over yet. Weeks before the account restarted (under 500 reach) are left out. Link taps stay 0 until the bio has a link.</p></div>
+  <div class="card"><h2>Failed posts</h2>${F.length && CW() < 600 ? F.map((f) => `<article class="post"><div class="title">${esc(f.at_msk)} · ${FMT[f.type] || esc(f.type)} <span class="small ${f.status === "error" ? "down" : "muted"}">${st[f.status] || esc(f.status)}</span></div>
+    <p class="small" style="margin:6px 0"><b>Why:</b> ${esc(f.cause)}</p><p class="small" style="margin:6px 0"><b>What changed:</b> ${esc(f.fix)}</p><p class="small" style="margin:6px 0"><b>Now:</b> ${now(f)}</p></article>`).join("") : F.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>Slot</th><th>What</th><th>Why it failed</th><th>What changed</th><th>Now</th></tr></thead><tbody>
+    ${F.map((f) => `<tr><td style="white-space:nowrap">${esc(f.at_msk)}</td><td>${FMT[f.type] || esc(f.type)}<br><span class="small ${f.status === "error" ? "down" : "muted"}">${st[f.status] || esc(f.status)}</span></td><td class="small">${esc(f.cause)}</td><td class="small">${esc(f.fix)}</td><td class="small">${now(f)}</td></tr>`).join("")}
+  </tbody></table></div>` : "<p class='muted'>No failed posts.</p>"}</div>`;
 }
 
 function groupTable(title, rows, label = (g) => g, note = "") {
