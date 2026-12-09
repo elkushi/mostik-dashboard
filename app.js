@@ -1,0 +1,201 @@
+"use strict";
+// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 4 tabs.
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nf = new Intl.NumberFormat("en-US");
+const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? "–" : nf.format(Number(v.toFixed ? v.toFixed(d) : v)));
+const KEY = "mostik-dash-pw";
+let D = null;
+
+// ── unlock ────────────────────────────────────────────────────────────────
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function decrypt(pw) {
+  const r = await fetch("data.enc?t=" + Date.now(), { cache: "no-store" });
+  if (!r.ok) throw new Error("No data yet (" + r.status + ")");
+  const e = await r.json();
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(e.salt), iterations: e.iter, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(e.iv) }, key, b64(e.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function open(pw, remember) {
+  try {
+    D = await decrypt(pw);
+  } catch (err) {
+    $("#lockmsg").textContent = err.name === "OperationError" ? "Wrong password." : err.message;
+    localStorage.removeItem(KEY);
+    return;
+  }
+  if (remember) localStorage.setItem(KEY, pw);
+  $("#lock").hidden = true; $("#app").hidden = false;
+  render();
+}
+$("#unlock").addEventListener("submit", (e) => { e.preventDefault(); $("#lockmsg").textContent = "Opening…"; open($("#pw").value, $("#remember").checked); });
+$("#lockbtn").addEventListener("click", () => { localStorage.removeItem(KEY); location.reload(); });
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  document.querySelectorAll(".tab").forEach((t) => (t.hidden = t.id !== b.dataset.tab));
+  history.replaceState(null, "", "#" + b.dataset.tab);
+}));
+let RZ; addEventListener("resize", () => { clearTimeout(RZ); RZ = setTimeout(() => D && renderToday(D.metrics), 250); });
+if (localStorage.getItem(KEY)) open(localStorage.getItem(KEY), true);
+
+// ── charts (plain SVG) ────────────────────────────────────────────────────
+const CW = () => Math.max(300, Math.min(1000, (document.querySelector("main")?.clientWidth || innerWidth) - 40));
+function lineChart(pts, { h = 190, dashedKey } = {}) {
+  const w = CW(), pl = 44, pr = 12, pt = 12, pb = 26;
+  const ys = pts.map((p) => p.y).filter((v) => v != null);
+  if (!ys.length) return "<p class='muted'>No data yet.</p>";
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const pad = (hi - lo) * 0.12; lo = Math.max(0, lo - pad); hi += pad;
+  const X = (i) => pl + (i * (w - pl - pr)) / Math.max(1, pts.length - 1);
+  const Y = (v) => pt + (1 - (v - lo) / (hi - lo)) * (h - pt - pb);
+  let solid = "", dashed = "";
+  pts.forEach((p, i) => {
+    if (p.y == null || i === 0) return;
+    const a = pts[i - 1]; if (a.y == null) return;
+    const seg = `M${X(i - 1)},${Y(a.y)}L${X(i)},${Y(p.y)}`;
+    if (dashedKey && (p[dashedKey] || a[dashedKey])) dashed += seg; else solid += seg;
+  });
+  const ticks = [lo, (lo + hi) / 2, hi].map((v) => `<text x="${pl - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text><line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" />`).join("");
+  const step = Math.ceil(pts.length / (w < 500 ? 4 : 7));
+  const xl = pts.map((p, i) => (i % step === 0 || i === pts.length - 1) ? `<text x="${X(i)}" y="${h - 6}" text-anchor="middle">${esc(p.x)}</text>` : "").join("");
+  const dots = pts.map((p, i) => p.y != null && p.mark ? `<circle cx="${X(i)}" cy="${Y(p.y)}" r="3.5" fill="var(--primary)" />` : "").join("");
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="line chart">${ticks}${xl}
+    <path d="${dashed}" stroke="var(--primary)" stroke-width="2.5" fill="none" stroke-dasharray="5 5" opacity=".6"/>
+    <path d="${solid}" stroke="var(--primary)" stroke-width="3" fill="none" stroke-linecap="round"/>${dots}</svg>`;
+}
+function barChart(pts, { h = 160 } = {}) {
+  const w = CW(), pl = 44, pr = 8, pt = 10, pb = 26;
+  const hi = Math.max(1, ...pts.map((p) => p.y || 0)) * 1.1;
+  const bw = (w - pl - pr) / pts.length;
+  const Y = (v) => pt + (1 - v / hi) * (h - pt - pb);
+  const step = Math.ceil(pts.length / (w < 500 ? 4 : 7));
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="bar chart">
+    ${[0, hi / 2, hi].map((v) => `<text x="${pl - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text><line x1="${pl}" x2="${w - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`).join("")}
+    ${pts.map((p, i) => `<rect x="${pl + i * bw + bw * 0.15}" y="${Y(p.y || 0)}" width="${bw * 0.7}" height="${Math.max(0, h - pb - Y(p.y || 0))}" rx="3" fill="var(--primary)" opacity="${p.dim ? 0.45 : 1}"><title>${esc(p.x)}: ${fmt(p.y)}</title></rect>${(i % step === 0 || i === pts.length - 1) ? `<text x="${pl + i * bw + bw / 2}" y="${h - 6}" text-anchor="middle">${esc(p.x)}</text>` : ""}`).join("")}
+  </svg>`;
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────
+const short = (d) => { const [, m, dd] = d.split("-"); return `${+dd} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+m - 1]}`; };
+const pct = (v) => v == null ? "<span class='muted'>–</span>" : v >= 200 ? `<span class="up">▲ ×${fmt(1 + v / 100, 0)}</span>` : `<span class="${v >= 0 ? "up" : "down"}">${v >= 0 ? "▲" : "▼"} ${fmt(Math.abs(v), Math.abs(v) < 10 ? 1 : 0)}%</span>`;
+const FMT = { reel: "Reel", trial_reel: "Trial Reel", carousel: "Carousel", image: "Image", story: "Story" };
+const titleOf = (p) => p.topic ? `«${p.topic}»` : (p.caption || "").split("\n")[0].slice(0, 80) || "(no caption)";
+const vsBadge = (v) => v == null ? "" : `<span class="pill ${v >= 1.5 ? "ok" : v < 0.67 ? "bad" : ""}">${v >= 1 ? "×" + fmt(v, 1) : "×" + fmt(v, 2)} vs typical</span>`;
+
+// ── render ────────────────────────────────────────────────────────────────
+function render() {
+  const m = D.metrics;
+  $("#updated").textContent = " · updated " + new Date(m.updated_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("#srcnote").textContent = "dashed line = estimated between measured counts";
+  renderToday(m); renderPosts(); renderWorks(); renderAudience();
+  const t = location.hash.slice(1); const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) b.click();
+}
+
+function renderToday(m) {
+  const daily = m.daily || [];
+  const last7 = D.posts.filter((p) => (Date.now() - Date.parse(p.published_at)) / 864e5 <= 7 && p.reach != null);
+  const best = [...last7].sort((a, b) => b.reach - a.reach)[0];
+  const worst = [...last7].filter((p) => p.format !== "carousel").sort((a, b) => a.reach - b.reach)[0];
+  const pub = m.publishing || {};
+  // alerts
+  const al = [];
+  (pub.today || []).filter((s) => s.status === "error" || s.status === "missing").forEach((s) => al.push(["bad", `${s.at} ${FMT[s.type] || s.type} did not post (${s.status}).`]));
+  if (pub.failed_last_7d) al.push(["warn", `${pub.failed_last_7d} failed post(s) in the last 7 days (re-slotted automatically).`]);
+  Object.entries(pub.queue_days || {}).forEach(([k, v]) => { if (v < 3) al.push(["bad", `Queue low: ${v} days of ${FMT[k] || k}s left.`]); });
+  const y = daily[daily.length - 1], avg7 = daily.slice(-8, -1).reduce((s, d) => s + (d.reach || 0), 0) / Math.max(1, daily.slice(-8, -1).length);
+  if (y && avg7 && y.reach < avg7 * 0.6) al.push(["warn", `Reach yesterday ${fmt(y.reach)} is ${fmt(100 - 100 * y.reach / avg7)}% under the 7-day average.`]);
+  const real = (m.goals || []).find((g) => g.name === "realistic");
+  if (real && m.pace_followers_per_day != null && m.pace_followers_per_day < real.needed_per_day) al.push(["warn", `Follower pace ${fmt(m.pace_followers_per_day, 1)}/day is below the ${fmt(real.needed_per_day, 0)}/day needed for ${real.label}.`]);
+  if (!al.length) al.push(["ok", "All good: nothing needs you today."]);
+
+  const goals = (m.goals || []).map((g) => {
+    const p = Math.min(100, 100 * m.followers / g.target), pr = Math.min(100, 100 * (g.projected_at_date || 0) / g.target);
+    return `<div class="goal"><div class="goal-head"><span>${esc(g.label)}</span><span class="muted">${fmt(m.followers)} / ${fmt(g.target)}</span></div>
+      <div class="bar" aria-hidden="true"><i style="width:${p}%"></i><b style="left:${pr}%" title="projected"></b></div>
+      <div class="small muted">Need ${fmt(g.needed_per_day, 0)} a day for ${g.days_left} days · at today's pace: ~${fmt(g.projected_at_date)} on ${short(g.by)}</div></div>`;
+  }).join("");
+  const k = (label, key) => `<div class="kpi"><div class="l">${label}</div><div class="v">${fmt(m.this_week[key])}</div><div class="small">${pct(m.week_over_week_pct[key])} <span class="muted">vs last week</span></div></div>`;
+  const slot = (s) => `<div class="slot ${esc(s.status)}"><span class="t">${esc(s.at)}</span><span class="small">${FMT[s.type] || esc(s.type)}</span><span class="small">${{ ok: "✓ posted", due: "◷ due", error: "✕ failed", missing: "✕ missing", "skipped-late": "↪ moved" }[s.status] || esc(s.status)}</span></div>`;
+  $("#today").innerHTML = `
+  <div class="grid g2">
+    <div class="card hero"><div class="small muted">Followers</div>
+      <div class="row"><span class="big">${fmt(m.followers)}</span><span class="pill ${m.pace_followers_per_day > 0 ? "ok" : ""}">+${fmt(m.pace_followers_per_day, 1)} a day</span></div>
+      ${goals}</div>
+    <div class="card"><h2>Needs you</h2><ul class="alerts">${al.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join("")}</ul></div>
+  </div>
+  <div class="card"><h2>Followers, last ${daily.length} days</h2>${lineChart(daily.map((d) => ({ x: short(d.date), y: d.followers, est: d.followers_source === "estimate", mark: d.followers_source && d.followers_source !== "estimate" })), { dashedKey: "est" })}
+    <div class="legend"><span><i style="background:var(--primary)"></i>measured</span><span><i style="background:var(--primary);opacity:.5"></i>estimated</span></div></div>
+  <div class="card"><h2>Last 7 days</h2><div class="kpis">${k("Views", "views")}${k("Reach", "reach")}${k("Profile visits", "profile_visits")}${k("Engaged accounts", "accounts_engaged")}${k("Interactions", "total_interactions")}</div></div>
+  <div class="card"><h2>Reach per day</h2>${barChart(daily.map((d) => ({ x: short(d.date), y: d.reach, dim: !d.final })))}<p class="note">Lighter bars: the last 3 days, Instagram may still add to them.</p></div>
+  <div class="grid g2">
+    <div class="card"><h2>Today's posts</h2><div class="slots">${(pub.today || []).map(slot).join("") || "<p class='muted'>No schedule data.</p>"}</div>
+      <p class="note">Queued ahead: ${Object.entries(pub.queued_ahead || {}).map(([k, v]) => `${v} ${FMT[k] || k}s (${fmt(pub.queue_days[k], 1)} days)`).join(" · ") || "–"}</p></div>
+    <div class="card"><h2>This week's best and weakest</h2>${best ? postCard(best, "top") : ""}${worst && worst !== best ? postCard(worst, "low") : ""}</div>
+  </div>`;
+}
+
+function postCard(p, cls = "") {
+  const reel = p.format === "reel" || p.format === "trial_reel";
+  const n = (v, l, d = 0) => `<div><div class="n">${fmt(v, d)}</div><div class="nl">${l}</div></div>`;
+  return `<article class="post ${cls}"><div class="head"><div><div class="title">${esc(titleOf(p))}</div>
+    <div class="small muted">${esc(p.published_msk)} · <span class="pill brand">${FMT[p.format] || esc(p.format)}</span>${p.style ? ` · ${esc(p.style)}` : ""}${p.experiment ? ` · ${esc(p.experiment)}` : ""}</div></div>
+    <a class="small" style="white-space:nowrap" href="${esc(p.permalink)}" target="_blank" rel="noopener">Open ↗</a></div>
+    <div class="nums">${n(p.views, "views")}${n(p.reach, "reach")}${reel ? n(p.avg_watch_time_s, "avg watch s", 1) + n(p.three_sec_view_rate, "3-s view %", 0) : n(p.follows_gained, "follows") + n(p.profile_visits, "profile visits")}${n(p.saves, "saves")}${n(p.shares, "shares")}${n(p.engagement_rate, "engagement %", 1)}${n(p.saves_shares_per_1k_reach, "saves+shares /1k", 0)}</div>
+    <div class="vs">${vsBadge(p.vs_median?.reach)}</div></article>`;
+}
+
+let PF = { fmt: "all", sort: "date" };
+function renderPosts() {
+  const fmts = ["all", ...new Set(D.posts.map((p) => p.format))];
+  let ps = D.posts.filter((p) => PF.fmt === "all" || p.format === PF.fmt);
+  const sorters = { date: (a, b) => b.published_at.localeCompare(a.published_at), reach: (a, b) => (b.reach || 0) - (a.reach || 0),
+    saves: (a, b) => (b.saves_shares_per_1k_reach || 0) - (a.saves_shares_per_1k_reach || 0), watch: (a, b) => (b.avg_watch_time_s || 0) - (a.avg_watch_time_s || 0) };
+  ps = [...ps].sort(sorters[PF.sort]);
+  const ranked = [...ps].filter((p) => p.reach != null).sort((a, b) => b.reach - a.reach);
+  const top = new Set(ranked.slice(0, 5).map((p) => p.id)), low = new Set(ranked.slice(-5).map((p) => p.id));
+  $("#posts").innerHTML = `<div class="filters">${fmts.map((f) => `<button type="button" data-f="${f}" aria-pressed="${PF.fmt === f}">${f === "all" ? "All" : FMT[f] || f}</button>`).join("")}
+    <label class="small muted">Sort <select id="psort">${[["date", "Newest"], ["reach", "Reach"], ["saves", "Saves+shares /1k"], ["watch", "Watch time"]].map(([v, l]) => `<option value="${v}" ${PF.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+    <span class="small muted">${ps.length} posts · green border = top 5 by reach</span></div>
+    <div class="plist">${ps.map((p) => postCard(p, top.has(p.id) ? "top" : low.has(p.id) ? "low" : "")).join("")}</div>`;
+  $("#posts").querySelectorAll("[data-f]").forEach((b) => b.addEventListener("click", () => { PF.fmt = b.dataset.f; renderPosts(); }));
+  $("#psort").addEventListener("change", (e) => { PF.sort = e.target.value; renderPosts(); });
+}
+
+function groupTable(title, rows, label = (g) => g, note = "") {
+  if (!rows?.length) return `<div class="card"><h2>${title}</h2><p class="muted">Not enough labelled posts yet.</p></div>`;
+  const max = Math.max(...rows.map((r) => r.avg_reach || 0));
+  return `<div class="card"><h2>${title}</h2><div class="scroll"><table class="tbl"><thead><tr><th>Group</th><th class="num">Posts</th><th>Avg reach</th><th class="num">Saves+shares /1k</th><th class="num">Avg watch s</th><th class="num">3-s view %</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${esc(label(r.group))}${r.small_sample ? ' <span class="pill warn">few</span>' : ""}</td><td class="num">${r.n}</td>
+      <td><div class="row" style="flex-wrap:nowrap;align-items:center"><div class="hbar" style="width:${Math.round(90 * (r.avg_reach || 0) / max)}px"></div><span class="small">${fmt(r.avg_reach)}</span></div></td>
+      <td class="num">${fmt(r.avg_saves_shares_per_1k_reach, 1)}</td><td class="num">${fmt(r.avg_avg_watch_time_s, 1)}</td><td class="num">${fmt(r.avg_three_sec_view_rate, 0)}</td></tr>`).join("")}
+    </tbody></table></div>${note ? `<p class="note">${note}</p>` : ""}</div>`;
+}
+function renderWorks() {
+  const g = D.groups;
+  const hours = [...(g.hour || [])].sort((a, b) => a.group - b.group);
+  $("#works").innerHTML = `<div class="grid g2">
+    ${groupTable("By format", g.format, (x) => FMT[x] || x)}
+    ${groupTable("By posting hour (Moscow)", hours, (x) => String(x).padStart(2, "0") + ":00", "Older posts from before the 7-a-day plan are included.")}
+    ${groupTable("By animation style", g.style, (x) => x, "Only posts with a known style. 'few' = under 5 posts, don't trust it yet.")}
+    ${groupTable("By pillar", g.pillar)}
+    <div class="span2">${groupTable("Experiments", g.experiment, (x) => x, "Each experiment tests one variable; verdicts are in the experiment log.")}</div></div>`;
+}
+function renderAudience() {
+  const a = D.audience;
+  if (!a) { $("#audience").innerHTML = "<div class='card'><p class='muted'>Audience data comes once a week.</p></div>"; return; }
+  const bars = (obj, lbl = (k) => k, n = 10) => {
+    const e = Object.entries(obj || {}).sort((x, y) => y[1] - x[1]).slice(0, n); const max = Math.max(1, ...e.map((x) => x[1]));
+    const tot = Object.values(obj || {}).reduce((s, v) => s + v, 0);
+    return `<table class="tbl"><tbody>${e.map(([k, v]) => `<tr><td>${esc(lbl(k))}</td><td><div class="row" style="flex-wrap:nowrap;align-items:center"><div class="hbar" style="width:${Math.round(140 * v / max)}px"></div><span class="small">${fmt(v)} · ${fmt(100 * v / tot, 0)}%</span></div></td></tr>`).join("")}</tbody></table>`;
+  };
+  const cn = new Intl.DisplayNames(["en"], { type: "region" });
+  const ages = Object.fromEntries(Object.entries(a.age || {}).sort());
+  $("#audience").innerHTML = `<div class="grid g2">
+    <div class="card"><h2>Top countries</h2>${bars(a.country, (k) => { try { return cn.of(k); } catch { return k; } })}</div>
+    <div class="card"><h2>Age</h2>${bars(ages, (k) => k, 10)}<h2 style="margin-top:18px">Gender</h2>${bars(a.gender, (k) => ({ F: "Women", M: "Men", U: "Not given" }[k] || k))}</div></div>
+    <p class="note">Followers' profile data from Instagram, updated weekly (${esc((a.captured_at || "").slice(0, 10))}). Country level only.</p>`;
+}
