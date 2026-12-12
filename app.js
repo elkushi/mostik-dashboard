@@ -1,5 +1,5 @@
 "use strict";
-// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 5 tabs.
+// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 6 tabs.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nf = new Intl.NumberFormat("en-US");
@@ -91,7 +91,7 @@ function render() {
   const m = D.metrics;
   $("#updated").textContent = " · updated " + new Date(m.updated_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   $("#srcnote").textContent = "dashed line = estimated between measured counts";
-  renderToday(m); renderPosts(); renderConversion(); renderWorks(); renderAudience();
+  renderToday(m); renderPosts(); renderConversion(); renderWorks(); renderAudience(); renderYouTube();
   const t = location.hash.slice(1); const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) b.click();
 }
 
@@ -110,6 +110,7 @@ function renderToday(m) {
   if (y && avg7 && y.reach < avg7 * 0.6) al.push(["warn", `Reach yesterday ${fmt(y.reach)} is ${fmt(100 - 100 * y.reach / avg7)}% under the 7-day average.`]);
   const real = (m.goals || []).find((g) => g.name === "realistic");
   if (real && m.pace_followers_per_day != null && m.pace_followers_per_day < real.needed_per_day) al.push(["warn", `Follower pace ${fmt(m.pace_followers_per_day, 1)}/day is below the ${fmt(real.needed_per_day, 0)}/day needed for ${real.label}.`]);
+  (D.youtube?.alerts || []).filter(([c]) => c !== "info").forEach(([c, t]) => al.push([c, "YouTube: " + t]));
   if (!al.length) al.push(["ok", "All good: nothing needs you today."]);
 
   const goals = (m.goals || []).map((g) => {
@@ -234,4 +235,48 @@ function renderAudience() {
     <div class="card"><h2>Top countries</h2>${bars(a.country, (k) => { try { return cn.of(k); } catch { return k; } })}</div>
     <div class="card"><h2>Age</h2>${bars(ages, (k) => k, 10)}<h2 style="margin-top:18px">Gender</h2>${bars(a.gender, (k) => ({ F: "Women", M: "Men", U: "Not given" }[k] || k))}</div></div>
     <p class="note">Followers' profile data from Instagram, updated weekly (${esc((a.captured_at || "").slice(0, 10))}). Country level only.</p>`;
+}
+
+// ── YouTube ───────────────────────────────────────────────────────────────
+let YF = { kind: "all", sort: "date" };
+function renderYouTube() {
+  const y = D.youtube;
+  if (!y) { $("#youtube").innerHTML = "<div class='card'><p class='muted'>YouTube numbers start with the next daily build.</p></div>"; return; }
+  const q = y.queue || {}, KIND = { short: "Short", long: "Long video" };
+  const kpi = (l, v, sub = "") => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="small muted">${sub}</div></div>`;
+  const cov = (k) => q.covered_until?.[k] ? `until ${short(q.covered_until[k])}` : "nothing scheduled";
+  let vs = (y.videos || []).filter((v) => YF.kind === "all" || v.kind === YF.kind);
+  const sorters = { date: (a, b) => b.published_at.localeCompare(a.published_at), views: (a, b) => (b.views || 0) - (a.views || 0),
+    vpd: (a, b) => (b.views_per_day || 0) - (a.views_per_day || 0) };
+  vs = [...vs].sort(sorters[YF.sort]);
+  const n = (v, l, d = 0) => `<div><div class="n">${fmt(v, d)}</div><div class="nl">${l}</div></div>`;
+  const card = (v) => `<article class="post ${v.vs_median_views >= 1.5 ? "top" : v.vs_median_views != null && v.vs_median_views < 0.67 ? "low" : ""}"><div class="head"><div>
+      <div class="title">${v.number ? `#${esc(v.number)} · ` : ""}${esc(v.title)}</div>
+      <div class="small muted">${esc(v.published_msk)} · <span class="pill brand">${KIND[v.kind] || esc(v.kind)}</span>${v.level ? ` · ${esc(v.level)}` : ""}</div></div>
+      <a class="small" style="white-space:nowrap" href="${esc(v.url)}" target="_blank" rel="noopener">Open ↗</a></div>
+    <div class="nums">${n(v.views, "views")}${n(v.views_per_day, "views a day", 0)}${n(v.likes, "likes")}${v.comments != null ? n(v.comments, "comments") : ""}${v.avg_view_pct != null ? n(v.avg_view_pct, "% watched", 0) : ""}${v.subs_gained != null ? n(v.subs_gained, "subscribers") : ""}${v.ig_views != null ? n(v.ig_views, "same Reel on Instagram") : ""}</div>
+    <div class="vs">${v.vs_median_views == null ? "" : `<span class="pill ${v.vs_median_views >= 1.5 ? "ok" : v.vs_median_views < 0.67 ? "bad" : ""}">×${fmt(v.vs_median_views, v.vs_median_views >= 1 ? 1 : 2)} vs typical ${v.kind === "long" ? "long video" : "Short"}</span>`}</div></article>`;
+  const daily = (y.daily || []).filter((d) => d.views_gained != null);
+  const subs = (y.daily || []).filter((d) => d.subscribers != null);
+  const ad = y.analytics_daily || [];
+  $("#youtube").innerHTML = `
+  <div class="grid g2">
+    <div class="card hero"><div class="small muted">YouTube · Mostik</div>
+      <div class="row"><span class="big">${y.subscribers != null ? fmt(y.subscribers) : fmt(y.views_last_7d)}</span><span class="pill">${y.subscribers != null ? "subscribers" : "views, last 7 days"}</span></div>
+      <div class="kpis" style="margin-top:12px">${y.subscribers != null ? kpi("Views, 7 days", fmt(y.views_last_7d)) : kpi("Typical Short", fmt(y.median_views?.short), "median views, 2+ days old")}${kpi("Public videos", fmt(y.public_videos), `${fmt(y.shorts)} Shorts · ${fmt(y.longs)} long`)}
+        ${kpi("Shorts queued", fmt(q.scheduled_ahead?.short || 0), cov("short"))}${kpi("Long queued", fmt(q.scheduled_ahead?.long || 0), cov("long"))}
+        ${kpi("Still to upload", fmt((q.to_upload?.short || 0) + (q.to_upload?.long || 0)), `${fmt(q.to_upload?.short || 0)} Shorts · ${fmt(q.to_upload?.long || 0)} long`)}</div></div>
+    <div class="card"><h2>Needs you</h2><ul class="alerts">${(y.alerts?.length ? y.alerts : [["ok", "All good on YouTube."]]).map(([c, t]) => `<li class="${c === "info" ? "" : c}">${esc(t)}</li>`).join("")}</ul>
+      <h2 style="margin-top:16px">Next up</h2>${(q.next || []).length ? `<table class="tbl"><tbody>${q.next.map(([at, k, t]) => `<tr><td style="white-space:nowrap">${esc(at.slice(5))}</td><td><span class="pill brand">${KIND[k] || esc(k)}</span></td><td class="small">${esc(t)}</td></tr>`).join("")}</tbody></table>` : "<p class='muted'>Nothing scheduled.</p>"}</div>
+  </div>
+  <div class="card"><h2>New views per day</h2>${daily.length ? barChart(daily.map((d) => ({ x: short(d.date), y: d.views_gained }))) : "<p class='muted'>Starts the day after the first video goes public.</p>"}
+    <p class="note">${y.source === "api" ? "Counted from the YouTube Data API." : "Counted from YouTube's public feed (the last 15 public videos). The free API key adds subscribers, comments and every video."}</p></div>
+  ${subs.length > 1 ? `<div class="card"><h2>Subscribers</h2>${lineChart(subs.map((d) => ({ x: short(d.date), y: d.subscribers, mark: true })))}</div>` : ""}
+  ${ad.length ? `<div class="card"><h2>Watch time per day (minutes)</h2>${barChart(ad.map((d) => ({ x: short(d.date), y: d.watch_minutes, dim: !d.final })))}<p class="note">From YouTube Analytics; the last 3 days can still change.</p></div>` : ""}
+  <div class="filters">${["all", "short", "long"].map((k) => `<button type="button" data-yk="${k}" aria-pressed="${YF.kind === k}">${k === "all" ? "All" : KIND[k] + "s"}</button>`).join("")}
+    <label class="small muted">Sort <select id="ysort">${[["date", "Newest"], ["views", "Views"], ["vpd", "Views a day"]].map(([v, l]) => `<option value="${v}" ${YF.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+    <span class="small muted">${vs.length} videos · green border = 1.5× the typical views</span></div>
+  <div class="plist">${vs.map(card).join("") || "<div class='card'><p class='muted'>No public videos yet: the first Short goes public on 12 Dec at 10:00 MSK.</p></div>"}</div>`;
+  $("#youtube").querySelectorAll("[data-yk]").forEach((b) => b.addEventListener("click", () => { YF.kind = b.dataset.yk; renderYouTube(); }));
+  $("#ysort").addEventListener("change", (e) => { YF.sort = e.target.value; renderYouTube(); });
 }

@@ -79,7 +79,7 @@ a{color:var(--brand-text)}
 .slot .t{font:700 16px var(--display)}
 .slot.ok{background:var(--ok-bg)}.slot.error,.slot.missing{background:var(--bad-bg)}.slot.skipped-late{background:var(--warn-bg)}
 .alerts{display:grid;gap:8px;margin:0;padding:0;list-style:none}
-.alerts li{padding:10px 12px;border-radius:12px;font-weight:600;font-size:15px}
+.alerts li{background:var(--surface-2);padding:10px 12px;border-radius:12px;font-weight:600;font-size:15px}
 .alerts .bad{background:var(--bad-bg);color:var(--bad-text)}.alerts .warn{background:var(--warn-bg);color:var(--warn-text)}.alerts .ok{background:var(--ok-bg);color:var(--ok-text)}
 
 /* charts */
