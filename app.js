@@ -1,5 +1,5 @@
 "use strict";
-// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 6 tabs.
+// Mostik dashboard: decrypts data.enc in the browser (AES-GCM, key from the password via PBKDF2) and draws 7 tabs.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nf = new Intl.NumberFormat("en-US");
@@ -38,7 +38,7 @@ document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("cli
   document.querySelectorAll(".tab").forEach((t) => (t.hidden = t.id !== b.dataset.tab));
   history.replaceState(null, "", "#" + b.dataset.tab);
 }));
-let RZ; addEventListener("resize", () => { clearTimeout(RZ); RZ = setTimeout(() => { if (D) { renderToday(D.metrics); renderConversion(); } }, 250); });
+let RZ; addEventListener("resize", () => { clearTimeout(RZ); RZ = setTimeout(() => { if (D) { renderToday(D.metrics); renderConversion(); renderTikTok(); } }, 250); });
 if (localStorage.getItem(KEY)) open(localStorage.getItem(KEY), true);
 
 // ── charts (plain SVG) ────────────────────────────────────────────────────
@@ -91,7 +91,7 @@ function render() {
   const m = D.metrics;
   $("#updated").textContent = " · updated " + new Date(m.updated_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   $("#srcnote").textContent = "dashed line = estimated between measured counts";
-  renderToday(m); renderPosts(); renderConversion(); renderWorks(); renderAudience(); renderYouTube();
+  renderToday(m); renderPosts(); renderConversion(); renderWorks(); renderAudience(); renderYouTube(); renderTikTok();
   const t = location.hash.slice(1); const b = document.querySelector(`.tabs [data-tab="${t}"]`); if (b) b.click();
 }
 
@@ -111,6 +111,7 @@ function renderToday(m) {
   const real = (m.goals || []).find((g) => g.name === "realistic");
   if (real && m.pace_followers_per_day != null && m.pace_followers_per_day < real.needed_per_day) al.push(["warn", `Follower pace ${fmt(m.pace_followers_per_day, 1)}/day is below the ${fmt(real.needed_per_day, 0)}/day needed for ${real.label}.`]);
   (D.youtube?.alerts || []).filter(([c]) => c !== "info").forEach(([c, t]) => al.push([c, "YouTube: " + t]));
+  (D.tiktok?.alerts || []).filter(([c]) => c !== "info").forEach(([c, t]) => al.push([c, t.startsWith("TikTok") ? t : "TikTok: " + t]));
   if (!al.length) al.push(["ok", "All good: nothing needs you today."]);
 
   const goals = (m.goals || []).map((g) => {
@@ -279,4 +280,57 @@ function renderYouTube() {
   <div class="plist">${vs.map(card).join("") || "<div class='card'><p class='muted'>No public videos yet: the first Short goes public on 12 Dec at 10:00 MSK.</p></div>"}</div>`;
   $("#youtube").querySelectorAll("[data-yk]").forEach((b) => b.addEventListener("click", () => { YF.kind = b.dataset.yk; renderYouTube(); }));
   $("#ysort").addEventListener("change", (e) => { YF.sort = e.target.value; renderYouTube(); });
+}
+
+// ── TikTok (read on the laptop from TikTok Studio by social-bridge tt_stats.py) ──
+let TF = { state: "all", sort: "date" };
+function renderTikTok() {
+  const t = D.tiktok;
+  if (!t) { $("#tiktok").innerHTML = "<div class='card'><h2>TikTok</h2><p class='muted'>No TikTok numbers yet. The laptop reads them from TikTok Studio every morning (push.sh at 07:25); the first posts go live on 14 Dec at 10:00 MSK.</p></div>"; return; }
+  const q = t.queue || {}, ST = { published: "Published", scheduled: "Scheduled", missing: "Gone" };
+  const kpi = (l, v, sub = "") => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="small muted">${sub}</div></div>`;
+  const pace = (v, unit) => v == null ? "–" : `${v >= 0 ? "+" : ""}${fmt(v, 1)}`;
+  const read = new Date(t.captured_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  let ps = (t.posts || []).filter((p) => TF.state === "all" || p.state === TF.state);
+  const sorters = { date: (a, b) => (b.publish_at || "").localeCompare(a.publish_at || ""), views: (a, b) => (b.views || 0) - (a.views || 0),
+    vpd: (a, b) => (b.views_per_day || 0) - (a.views_per_day || 0) };
+  ps = [...ps].sort(sorters[TF.sort]);
+  const stPill = (p) => `<span class="pill ${p.state === "published" ? "ok" : p.state === "missing" ? "bad" : "brand"}">${ST[p.state] || esc(p.state)}</span>`;
+  const priv = (p) => p.privacy && p.privacy !== "Everyone" ? `<span class="pill warn">${esc(p.privacy)}</span>` : `<span class="small muted">${esc(p.privacy || "–")}</span>`;
+  const title = (p) => `${p.n ? `#${esc(p.n)} · ` : ""}${esc(p.title || (p.caption || "").slice(0, 80))}`;
+  const open = (p) => p.state === "published" ? `<a class="small" style="white-space:nowrap" href="${esc(p.url)}" target="_blank" rel="noopener">Open ↗</a>` : "";
+  const z = (p, k) => p.state === "scheduled" ? "<span class='muted'>–</span>" : fmt(p[k]);
+  const n = (v, l, d = 0) => `<div><div class="n">${v}</div><div class="nl">${l}</div></div>`;
+  const card = (p) => `<article class="post ${p.vs_median_views >= 1.5 ? "top" : ""}"><div class="head"><div>
+      <div class="title">${title(p)}</div>
+      <div class="small muted">${esc(p.publish_msk || "")} · ${stPill(p)}${p.level ? ` · ${esc(p.level)}` : ""} · ${priv(p)}</div></div>${open(p)}</div>
+    ${p.state === "scheduled" ? "" : `<div class="nums">${n(fmt(p.views), "views")}${n(fmt(p.views_per_day, 0), "views a day")}${n(fmt(p.likes), "likes")}${n(fmt(p.comments), "comments")}${n(fmt(p.shares), "shares")}${n(fmt(p.saves), "saves")}${p.ig_views != null ? n(fmt(p.ig_views), "same Reel on Instagram") : ""}</div>`}
+    <div class="vs">${p.vs_median_views == null ? "" : `<span class="pill ${p.vs_median_views >= 1.5 ? "ok" : p.vs_median_views < 0.67 ? "bad" : ""}">×${fmt(p.vs_median_views, p.vs_median_views >= 1 ? 1 : 2)} vs typical post</span>`}</div></article>`;
+  const table = `<div class="card"><div class="scroll"><table class="tbl"><thead><tr><th>Post</th><th>When (MSK)</th><th>State</th><th>Privacy</th><th class="num">Views</th><th class="num">Views a day</th><th class="num">Likes</th><th class="num">Comments</th><th class="num">Shares</th><th class="num">Same Reel on IG</th><th></th></tr></thead><tbody>
+    ${ps.map((p) => `<tr><td>${title(p)}${p.level ? ` <span class="pill">${esc(p.level)}</span>` : ""}${p.vs_median_views >= 1.5 ? ` <span class="pill ok">×${fmt(p.vs_median_views, 1)}</span>` : ""}</td><td style="white-space:nowrap">${esc(p.publish_msk || "–")}</td><td>${stPill(p)}</td><td>${priv(p)}</td>
+      <td class="num">${z(p, "views")}</td><td class="num">${p.state === "published" ? fmt(p.views_per_day, 0) : "<span class='muted'>–</span>"}</td><td class="num">${z(p, "likes")}</td><td class="num">${z(p, "comments")}</td><td class="num">${z(p, "shares")}</td><td class="num">${fmt(p.ig_views)}</td><td>${open(p)}</td></tr>`).join("")}
+  </tbody></table></div></div>`;
+  const daily = (t.daily || []).filter((d) => d.views_gained != null);
+  const fol = (t.daily || []).filter((d) => d.followers != null);
+  const alerts = (t.alerts || []).length ? t.alerts : [["ok", "All good on TikTok."]];
+  $("#tiktok").innerHTML = `
+  <div class="grid g2">
+    <div class="card hero" style="align-content:start"><div class="small muted">TikTok · <a href="${esc(t.profile_url)}" target="_blank" rel="noopener">@${esc(t.account)}</a> · read ${esc(read)}</div>
+      <div class="row"><span class="big">${fmt(t.followers)}</span><span class="pill ${t.pace_followers_per_day > 0 ? "ok" : ""}">${t.pace_followers_per_day != null ? pace(t.pace_followers_per_day) + " a day" : "followers"}</span></div>
+      <div class="kpis" style="margin-top:12px;grid-template-columns:repeat(auto-fit,minmax(128px,1fr))">${kpi("Likes", fmt(t.likes_total), "on all posts")}${kpi("Views", fmt(t.views_total), t.views_last_7d != null ? `${fmt(t.views_last_7d)} in 7 days` : "published posts")}
+        ${kpi("Published", fmt(t.published), `${fmt(t.comments_total)} comments`)}${kpi("Scheduled", fmt(t.scheduled), q.covered_until ? `until ${short(q.covered_until)}` : "nothing scheduled")}
+        ${kpi("Views a day", t.pace_views_per_day != null ? pace(t.pace_views_per_day) : "–", "pace, last ~7 days")}</div></div>
+    <div class="card"><h2>Needs you</h2><ul class="alerts">${alerts.map(([c, x]) => `<li class="${c === "info" ? "" : c}">${esc(x)}</li>`).join("")}</ul>
+      <h2 style="margin-top:16px">Next up</h2>${(q.next || []).length ? `<table class="tbl"><tbody>${q.next.map(([at, nn, ti]) => `<tr><td style="white-space:nowrap">${esc((at || "").slice(5))}</td><td class="small">${nn ? "#" + esc(nn) + " · " : ""}${esc(ti)}</td></tr>`).join("")}</tbody></table>` : "<p class='muted'>Nothing scheduled.</p>"}
+      <p class="note">${fmt(q.scheduled_ahead || 0)} scheduled (${fmt(q.days_covered, 1)} days at ${q.per_day || 5} a day) · ${fmt(q.to_schedule || 0)} more in our queue to schedule.</p></div>
+  </div>
+  <div class="card"><h2>New views per day</h2>${daily.length ? barChart(daily.map((d) => ({ x: short(d.date), y: d.views_gained }))) : "<p class='muted'>Starts the day after the first post goes public.</p>"}</div>
+  ${fol.length > 1 ? `<div class="card"><h2>Followers</h2>${lineChart(fol.map((d) => ({ x: short(d.date), y: d.followers, mark: true })))}</div>` : ""}
+  <div class="filters">${["all", "published", "scheduled"].map((k) => `<button type="button" data-ts="${k}" aria-pressed="${TF.state === k}">${k === "all" ? "All" : ST[k]} (${k === "all" ? (t.posts || []).length : (t.posts || []).filter((p) => p.state === k).length})</button>`).join("")}
+    <label class="small muted">Sort <select id="tsort">${[["date", "Newest"], ["views", "Views"], ["vpd", "Views a day"]].map(([v, l]) => `<option value="${v}" ${TF.sort === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+    <span class="small muted">Scheduled posts show no numbers until they go live.</span></div>
+  ${!ps.length ? "<div class='card'><p class='muted'>No posts in this view.</p></div>" : CW() < 600 ? `<div class="plist">${ps.map(card).join("")}</div>` : table}
+  <p class="note">Read once a day on the laptop from TikTok Studio (no TikTok API for us). "Same Reel on IG" = that video's views on Instagram.</p>`;
+  $("#tiktok").querySelectorAll("[data-ts]").forEach((b) => b.addEventListener("click", () => { TF.state = b.dataset.ts; renderTikTok(); }));
+  $("#tsort").addEventListener("change", (e) => { TF.sort = e.target.value; renderTikTok(); });
 }
