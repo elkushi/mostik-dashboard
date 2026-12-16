@@ -316,7 +316,7 @@ function renderTikTok() {
   $("#tiktok").innerHTML = `
   <div class="grid g2">
     <div class="card hero" style="align-content:start"><div class="small muted">TikTok · <a href="${esc(t.profile_url)}" target="_blank" rel="noopener">@${esc(t.account)}</a> · read ${esc(read)}</div>
-      <div class="row"><span class="big">${fmt(t.followers)}</span><span class="pill ${t.pace_followers_per_day > 0 ? "ok" : ""}">${t.pace_followers_per_day != null ? pace(t.pace_followers_per_day) + " a day" : "followers"}</span></div>
+      <div class="row"><span class="big">${fmt(t.followers)}</span><span class="muted">followers</span><span class="pill ${t.pace_followers_per_day > 0 ? "ok" : ""}">${t.pace_followers_per_day != null ? pace(t.pace_followers_per_day) + " a day" : "–"}</span></div>
       <div class="kpis" style="margin-top:12px;grid-template-columns:repeat(auto-fit,minmax(128px,1fr))">${kpi("Likes", fmt(t.likes_total), "on all posts")}${kpi("Views", fmt(t.views_total), t.views_last_7d != null ? `${fmt(t.views_last_7d)} in 7 days` : "published posts")}
         ${kpi("Published", fmt(t.published), `${fmt(t.comments_total)} comments`)}${kpi("Scheduled", fmt(t.scheduled), q.covered_until ? `until ${short(q.covered_until)}` : "nothing scheduled")}
         ${kpi("Views a day", t.pace_views_per_day != null ? pace(t.pace_views_per_day) : "–", "pace, last ~7 days")}</div></div>
